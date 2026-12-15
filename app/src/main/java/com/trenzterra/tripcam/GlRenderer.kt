@@ -43,6 +43,8 @@ class GlRenderer {
     @Volatile var prevM = floatArrayOf(1f, 0f, 0f, 1f)
     /** aspect (w/h) of the preview picture as it should appear on screen */
     @Volatile var prevAspect = 3f / 4f
+    /** Retro mode: darken the corners of the preview like the saved photo (0 = off). */
+    @Volatile var vignette = 0f
     @Volatile var frames = 0L; private set
     var onFrame: (() -> Unit)? = null
     var onError: ((String) -> Unit)? = null
@@ -161,19 +163,19 @@ class GlRenderer {
             var w = prevW; var h = prevH
             if (prevAspect > va) h = (prevW / prevAspect).toInt() else w = (prevH * prevAspect).toInt()
             GLES20.glViewport((prevW - w) / 2, (prevH - h) / 2, w, h)
-            drawQuad(prevM)
+            drawQuad(prevM, vignette, w.toFloat() / h)
             EGL14.eglSwapBuffers(display, prevSurf)
         }
         if (recSurf != EGL14.EGL_NO_SURFACE && EGL14.eglMakeCurrent(display, recSurf, recSurf, context)) {
             GLES20.glViewport(0, 0, recW, recH)
-            drawQuad(recM)
+            drawQuad(recM, 0f, 1f)
             EGLExt.eglPresentationTimeANDROID(display, recSurf, st.timestamp)
             EGL14.eglSwapBuffers(display, recSurf)
         }
         onFrame?.invoke()
     }
 
-    private fun drawQuad(m: FloatArray) {
+    private fun drawQuad(m: FloatArray, vig: Float, aspect: Float) {
         GLES20.glUseProgram(program)
         val aPos = GLES20.glGetAttribLocation(program, "aPos")
         GLES20.glEnableVertexAttribArray(aPos)
@@ -182,6 +184,8 @@ class GlRenderer {
         GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "uSrc"), srcW.toFloat(), srcH.toFloat())
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, stm, 0)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uN"), lutN.toFloat())
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uVig"), vig)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uAsp"), aspect)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTex"), 0)
@@ -194,13 +198,14 @@ class GlRenderer {
 
     private fun buildProgram(): Int {
         val vs = """
-            attribute vec2 aPos; uniform mat2 uM; uniform vec2 uSrc; uniform mat4 uSt; varying vec2 vTex;
-            void main() { vec2 s = uM * aPos; vec2 t = vec2(0.5) + s / uSrc; vTex = vec2(t.x, 1.0 - t.y); gl_Position = vec4(aPos, 0.0, 1.0); }
+            attribute vec2 aPos; uniform mat2 uM; uniform vec2 uSrc; uniform mat4 uSt; varying vec2 vTex; varying vec2 vPos;
+            void main() { vPos = aPos; vec2 s = uM * aPos; vec2 t = vec2(0.5) + s / uSrc; vTex = vec2(t.x, 1.0 - t.y); gl_Position = vec4(aPos, 0.0, 1.0); }
         """.trimIndent()
         val fs = """
             #extension GL_OES_EGL_image_external : require
             precision highp float;
-            uniform samplerExternalOES uTex; uniform sampler2D uLut; uniform float uN; varying vec2 vTex;
+            uniform samplerExternalOES uTex; uniform sampler2D uLut; uniform float uN; uniform float uVig; uniform float uAsp;
+            varying vec2 vTex; varying vec2 vPos;
             void main() {
                 vec3 c = clamp(texture2D(uTex, vTex).rgb, 0.0, 1.0);
                 if (uN > 1.5) {
@@ -210,6 +215,10 @@ class GlRenderer {
                     vec3 l0 = texture2D(uLut, vec2((b0 * uN + x) / (uN * uN), y)).rgb;
                     vec3 l1 = texture2D(uLut, vec2((b1 * uN + x) / (uN * uN), y)).rgb;
                     c = mix(l0, l1, f);
+                }
+                if (uVig > 0.0) {   // same falloff as Native.applyLook
+                    vec2 d = vec2(vPos.x * uAsp, vPos.y); float r2 = dot(d, d) / (uAsp * uAsp + 1.0);
+                    c *= 1.0 - uVig * 0.6 * r2 * r2;
                 }
                 gl_FragColor = vec4(c, 1.0);
             }

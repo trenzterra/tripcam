@@ -12,8 +12,8 @@ android {
         applicationId = "com.trenzterra.tripcam"
         minSdk = 33
         targetSdk = 34
-        versionCode = 18
-        versionName = "0.18"
+        versionCode = 19
+        versionName = "0.19"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild { cmake { cppFlags += listOf("-O3", "-std=c++17") } }
     }

@@ -32,6 +32,8 @@ class Prefs(ctx: Context) {
     var collectDirs: Set<String>
         get() = sp.getStringSet(COLLECT_DIRS, null) ?: DEFAULT_COLLECT_DIRS
         set(v) { sp.edit().putStringSet(COLLECT_DIRS, v).apply() }
+    /** 0 photo, 1 retro: which photo mode the camera opens in */
+    val retro get() = get(RETRO, 0)
     /** 0 camera, 1 trips (album mode) */
     val startScreen get() = get(START, 1)
 
@@ -41,7 +43,7 @@ class Prefs(ctx: Context) {
 
 
     companion object {
-        const val RES = "res"; const val COLLECT = "collect"; const val GEO = "geo"; const val START = "start"; const val HDR = "hdr"; const val GRID = "grid"
+        const val RES = "res"; const val COLLECT = "collect"; const val GEO = "geo"; const val START = "start"; const val RETRO = "retro"; const val HDR = "hdr"; const val GRID = "grid"
         const val COLLECT_DIRS = "collect_dirs"
         /** Samsung Camera and Expert RAW both save here. */
         val DEFAULT_COLLECT_DIRS = setOf("DCIM/Camera/")

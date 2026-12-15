@@ -19,6 +19,14 @@ class LutStore(private val ctx: Context) {
         get() = sp.getString("lut", NATURAL)!!.takeIf { it in names() } ?: NATURAL
         set(v) = sp.edit().putString("lut", v).apply()
 
+    /** Look used in Retro mode (kept separate from the normal camera's look). */
+    var retroSelected: String
+        get() = sp.getString("lut_retro", RETRO_DEFAULT)!!.takeIf { it in names() } ?: RETRO_DEFAULT
+        set(v) = sp.edit().putString("lut_retro", v).apply()
+
+    fun selectedFor(retro: Boolean) = if (retro) retroSelected else selected
+    fun select(retro: Boolean, name: String) { if (retro) retroSelected = name else selected = name }
+
     fun names(): List<String> = BUILT_IN.map { it.first } + imported()
     fun imported(): List<String> = dir.listFiles { f -> f.extension == "lut" }?.map { it.nameWithoutExtension }?.sorted() ?: emptyList()
 
@@ -30,7 +38,11 @@ class LutStore(private val ctx: Context) {
         return if (f.exists() && f.length() == (N * N * N * 3).toLong()) f.readBytes() else null
     }
 
-    fun delete(name: String) { File(dir, "$name.lut").delete(); if (selected == name) selected = NATURAL }
+    fun delete(name: String) {
+        File(dir, "$name.lut").delete()
+        if (selected == name) selected = NATURAL
+        if (retroSelected == name) retroSelected = RETRO_DEFAULT
+    }
 
     /** Parses a .cube file (any size), resamples to N=33 and saves it. Returns the look's name. */
     fun import(uri: Uri): String {
@@ -79,6 +91,7 @@ class LutStore(private val ctx: Context) {
     companion object {
         const val N = 33
         const val NATURAL = "Natural"
+        const val RETRO_DEFAULT = "Classic M"
 
         private fun luma(r: Float, g: Float, b: Float) = 0.2126f * r + 0.7152f * g + 0.0722f * b
         private fun sat(c: FloatArray, s: Float) { val y = luma(c[0], c[1], c[2]); for (i in 0..2) c[i] = y + (c[i] - y) * s }
@@ -88,6 +101,25 @@ class LutStore(private val ctx: Context) {
         /** name -> colour transform on 0..1 RGB (in place) */
         val BUILT_IN: List<Pair<String, (FloatArray) -> Unit>> = listOf(
             NATURAL to { _ -> },
+            // --- rangefinder looks inspired by Leica's classic colour and Monochrom rendering (our own approximations) ---
+            RETRO_DEFAULT to { c ->       // deep contrasty shadows, rich warm skin and reds, olive greens, slate blues, gentle highlight roll-off
+                val y = luma(c[0], c[1], c[2]); val sh = (1 - y).pow(2); val hi = y.pow(2)
+                if (c[1] > c[0] && c[1] > c[2]) { val d = (c[1] - max(c[0], c[2])) * 0.3f; c[1] -= d * 0.6f; c[0] += d * 0.25f }   // greens toward olive
+                if (c[2] > c[0] && c[2] > c[1]) { val d = (c[2] - max(c[0], c[1])) * 0.2f; c[0] -= d * 0.3f; c[1] += d * 0.1f; c[2] -= d * 0.15f }  // calmer, deeper blues
+                if (c[0] > c[1] && c[1] > c[2]) { val d = (c[0] - c[2]) * 0.06f; c[0] += d; c[2] -= d * 0.5f }   // a touch richer skin and reds
+                c[0] += 0.03f * hi - 0.012f * sh; c[1] += 0.012f * hi; c[2] += -0.03f * hi + 0.018f * sh   // warm highlights, faintly cool shadows
+                sat(c, 0.86f); clamp(c)
+                for (i in 0..2) {
+                    var v = scurve(c[i], 0.5f)
+                    if (v > 0.82f) v = 0.82f + (v - 0.82f) * 0.8f      // film-like highlight shoulder
+                    c[i] = 0.022f + v * 0.955f                          // inky but not crushed blacks
+                }
+            },
+            "Classic M Mono" to { c ->    // punchy rangefinder B&W: dense blacks, bright skin, slightly darkened skies
+                var y = (0.34f * c[0] + 0.58f * c[1] + 0.08f * c[2]).coerceIn(0f, 1f)
+                y = scurve(y, 0.6f); if (y > 0.85f) y = 0.85f + (y - 0.85f) * 0.8f
+                y = 0.015f + y * 0.97f; c[0] = y; c[1] = y; c[2] = y
+            },
             // --- film looks inspired by Fujifilm's film simulations (our own approximations, not Fujifilm's) ---
             "Chrome" to { c ->            // muted colour, deep shadows, cyan-leaning blues (classic-chrome feel)
                 val y = luma(c[0], c[1], c[2])
