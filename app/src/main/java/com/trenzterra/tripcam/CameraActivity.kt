@@ -56,11 +56,11 @@ class CameraActivity : AppCompatActivity(), CameraController.Listener {
         }.start()
     }
 
-    private fun curLook() = luts.selectedFor(cam.retro)
+    private fun curLook() = luts.selectedFor(cam.style)
 
     private fun applyLut(name: String) {
-        luts.select(cam.retro, name)
-        gl.vignette = if (cam.retro) CameraController.RETRO_VIGNETTE else 0f
+        luts.select(cam.style, name)
+        gl.vignette = CameraController.vignetteFor(cam.style)
         Thread {
             val data = luts.load(name)
             cam.lut = data
@@ -70,10 +70,10 @@ class CameraActivity : AppCompatActivity(), CameraController.Listener {
     }
 
     private fun chooseLut() {
-        val names = luts.names()
+        val names = if (cam.style == 2) LutStore.FILM_LOOKS + (luts.names() - LutStore.FILM_LOOKS.toSet()) else luts.names()
         val items = names.map { if (it == curLook()) "✓  $it" else "     $it" } + listOf("＋  Import .cube file…") +
             (if (luts.imported().isNotEmpty()) listOf("－  Remove an imported look…") else emptyList())
-        android.app.AlertDialog.Builder(this).setTitle(if (cam.retro) "Retro look" else "Look (LUT)").setItems(items.toTypedArray()) { _, i ->
+        android.app.AlertDialog.Builder(this).setTitle(when (cam.style) { 1 -> "Retro look"; 2 -> "Film simulation"; else -> "Look (LUT)" }).setItems(items.toTypedArray()) { _, i ->
             when {
                 i < names.size -> applyLut(names[i])
                 i == names.size -> cubePicker.launch(arrayOf("*/*"))
@@ -157,7 +157,7 @@ class CameraActivity : AppCompatActivity(), CameraController.Listener {
         isResumed = true
         cam.afMode = prefs.af
         overlay.gridMode = prefs.grid
-        cam.retro = prefs.retro == 1 && !cam.video
+        cam.style = if (cam.video) 0 else prefs.retro
         applyLut(curLook())
         tripChip.text = "  " + store.activeOrDefault() + "  ▾"
         refreshControls()
@@ -250,7 +250,7 @@ class CameraActivity : AppCompatActivity(), CameraController.Listener {
         controls.addView(modePanel, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)))
         lensRow = Ui.row(this, 8).apply { gravity = Gravity.CENTER }
         controls.addView(lensRow, lp())
-        pvRow = Ui.row(this, 28).apply { gravity = Gravity.CENTER }
+        pvRow = Ui.row(this, 16).apply { gravity = Gravity.CENTER }
         controls.addView(pvRow, lp())
         pasmRow = Ui.row(this).apply { background = Ui.round(this@CameraActivity, Ui.SURFACE, 14); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         controls.addView(pasmRow, lp())
@@ -328,17 +328,18 @@ class CameraActivity : AppCompatActivity(), CameraController.Listener {
             letterSpacing = 0.08f; setPadding(dp(4), dp(4), dp(4), dp(4)); contentDescription = "Shoot 50MP in Samsung Camera"
             setOnClickListener { if (!cam.recording) openSamsungCamera() }
         })
-        // PHOTO / RETRO (photo with a film look) / VIDEO
-        for ((label, m) in listOf("PHOTO" to 0, "RETRO" to 1, "VIDEO" to 2)) {
-            val cur = if (cam.video) 2 else if (cam.retro) 1 else 0
+        // PHOTO / RETRO (Leica-style) / FILM (Fujifilm-style) / VIDEO
+        for ((label, m) in listOf("PHOTO" to 0, "RETRO" to 1, "FILM" to 2, "VIDEO" to 3)) {
+            val cur = if (cam.video) 3 else cam.style
             pvRow.addView(Ui.text(this, label, 13f, if (cur == m) Ui.ACCENT else Ui.MUTED, true).apply {
                 letterSpacing = 0.08f; setPadding(dp(4), dp(4), dp(4), dp(4))
-                if (m == 1) contentDescription = "Retro: film look with grain and vignette"
+                if (m == 1) contentDescription = "Retro: classic rangefinder look with grain and vignette"
+                if (m == 2) contentDescription = "Film: film simulations with fine grain"
                 setOnClickListener {
                     if (cur == m || cam.recording) return@setOnClickListener
                     val wasVideo = cam.video
-                    cam.video = m == 2; cam.retro = m == 1
-                    if (m != 2) prefs.set(Prefs.RETRO, m)
+                    cam.video = m == 3; cam.style = if (m == 3) 0 else m
+                    if (m != 3) prefs.set(Prefs.RETRO, m)
                     applyLut(curLook())
                     if (wasVideo != cam.video) cam.configure()
                     refreshControls()

@@ -61,8 +61,8 @@ class CameraController(
     var focus = 1f          // 0 = closest, 1 = infinity (manual focus)
     var zoom = 1f
     var video = false
-    /** Retro mode: photo with the retro look plus film grain, vignette and a slight fade. */
-    @Volatile var retro = false
+    /** Photo style: 0 plain photo, 1 Retro (Leica-style look + grain, vignette, fade), 2 Film (Fujifilm-style look + fine grain). */
+    @Volatile var style = 0
     var afMode = prefs.af   // 0 AF-S, 1 AF-C, 2 MF
 
     private val TAG = "TripCam"
@@ -373,7 +373,7 @@ class CameraController(
         if (capturing) return@post                                   // previous burst still being captured (< 1 s)
         if (pending.get() >= 2) { ui.onPhotoSaved(null, null, "Still saving the last photos, one moment…"); return@post }
         capturing = true
-        val retroShot = retro
+        val styleShot = style
         val trip = store.activeOrDefault()                           // the trip active when you pressed the shutter
         val n = if (prefs.resolution == 0) 4 else 8
         val hdr = prefs.hdr == 2 || (prefs.hdr == 1 && (mode == 'P' || mode == 'A'))
@@ -396,7 +396,7 @@ class CameraController(
                 val handles = collected.toLongArray(); val meta = captureMeta!!
                 collected = ArrayList(); capturing = false
                 ui.onProcessing(pending.incrementAndGet())
-                worker.execute { process(handles, meta, hdr, clampIso(isoV), exp, orientation, trip, loc, retroShot) }
+                worker.execute { process(handles, meta, hdr, clampIso(isoV), exp, orientation, trip, loc, styleShot) }
             }
         }, camHandler)
         try {
@@ -437,7 +437,7 @@ class CameraController(
         return when (prefs.resolution) { 0 -> w to h; 1 -> forMp(24.0); else -> forMp(50.0) }
     }
 
-    private fun process(handles: LongArray, meta: IntArray, hdr: Boolean, isoV: Int, exp: Long, orientation: Int, trip: String, loc: android.location.Location?, retroShot: Boolean = false) {
+    private fun process(handles: LongArray, meta: IntArray, hdr: Boolean, isoV: Int, exp: Long, orientation: Int, trip: String, loc: android.location.Location?, styleShot: Int = 0) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
         var bmp: Bitmap? = null
         var freed = false
@@ -447,10 +447,12 @@ class CameraController(
             freed = true    // mergeFrames frees the handles whatever happens
             val res = Native.mergeFrames(handles, meta[0], meta[1], meta[2], meta[3], meta[4], bmp, hdr, isoV, lut, LutStore.N)
             if (res < 0) throw IllegalStateException("merge error $res")
-            if (retroShot) {
-                // film finish: grain scaled to resolution so it reads the same at 12/24/50MP, plus corner fall-off and lifted blacks
-                val grain = (RETRO_GRAIN * kotlin.math.sqrt(ow * oh / 12_000_000f)).coerceAtMost(0.9f)
-                Native.applyLook(bmp, null, 0, 0f, 0f, 0.04f, 0f, 0.05f, RETRO_FADE, grain, RETRO_VIGNETTE, (System.nanoTime() and 0x7fffffff).toInt())
+            if (styleShot != 0) {
+                // film finish: grain scaled to resolution so it reads the same at 12/24/50MP
+                val retro = styleShot == 1
+                val grain = ((if (retro) RETRO_GRAIN else FILM_GRAIN) * kotlin.math.sqrt(ow * oh / 12_000_000f)).coerceAtMost(0.9f)
+                Native.applyLook(bmp, null, 0, 0f, 0f, if (retro) 0.04f else 0f, 0f, if (retro) 0.05f else 0f,
+                    if (retro) RETRO_FADE else 0f, grain, vignetteFor(styleShot), (System.nanoTime() and 0x7fffffff).toInt())
             }
             val uri = save(bmp, orientation, isoV, exp, trip, loc)
             val thumb = Bitmap.createScaledBitmap(bmp, 160, 160 * oh / ow, true)
@@ -610,6 +612,8 @@ class CameraController(
 
     companion object {
         const val RETRO_GRAIN = 0.35f; const val RETRO_VIGNETTE = 0.55f; const val RETRO_FADE = 0.2f
+        const val FILM_GRAIN = 0.18f        // fine, "weak" grain like the camera's grain effect
+        fun vignetteFor(style: Int) = when (style) { 1 -> RETRO_VIGNETTE; 2 -> 0.15f; else -> 0f }
         fun shutterText(ns: Long): String = if (ns >= 500_000_000) "%.1fs".format(ns / 1e9) else "1/${(1e9 / ns).roundToInt()}"
     }
 }

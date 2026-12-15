@@ -32,7 +32,7 @@ class Prefs(ctx: Context) {
     var collectDirs: Set<String>
         get() = sp.getStringSet(COLLECT_DIRS, null) ?: DEFAULT_COLLECT_DIRS
         set(v) { sp.edit().putStringSet(COLLECT_DIRS, v).apply() }
-    /** 0 photo, 1 retro: which photo mode the camera opens in */
+    /** 0 photo, 1 retro, 2 film: which photo style the camera opens in */
     val retro get() = get(RETRO, 0)
     /** 0 camera, 1 trips (album mode) */
     val startScreen get() = get(START, 1)

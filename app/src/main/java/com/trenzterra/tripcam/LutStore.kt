@@ -23,9 +23,14 @@ class LutStore(private val ctx: Context) {
     var retroSelected: String
         get() = sp.getString("lut_retro", RETRO_DEFAULT)!!.takeIf { it in names() } ?: RETRO_DEFAULT
         set(v) = sp.edit().putString("lut_retro", v).apply()
+    /** Look used in Film mode (the Fujifilm-style film simulations). */
+    var filmSelected: String
+        get() = sp.getString("lut_film", FILM_DEFAULT)!!.takeIf { it in names() } ?: FILM_DEFAULT
+        set(v) = sp.edit().putString("lut_film", v).apply()
 
-    fun selectedFor(retro: Boolean) = if (retro) retroSelected else selected
-    fun select(retro: Boolean, name: String) { if (retro) retroSelected = name else selected = name }
+    /** style: 0 photo, 1 retro, 2 film */
+    fun selectedFor(style: Int) = when (style) { 1 -> retroSelected; 2 -> filmSelected; else -> selected }
+    fun select(style: Int, name: String) { when (style) { 1 -> retroSelected = name; 2 -> filmSelected = name; else -> selected = name } }
 
     fun names(): List<String> = BUILT_IN.map { it.first } + imported()
     fun imported(): List<String> = dir.listFiles { f -> f.extension == "lut" }?.map { it.nameWithoutExtension }?.sorted() ?: emptyList()
@@ -42,6 +47,7 @@ class LutStore(private val ctx: Context) {
         File(dir, "$name.lut").delete()
         if (selected == name) selected = NATURAL
         if (retroSelected == name) retroSelected = RETRO_DEFAULT
+        if (filmSelected == name) filmSelected = FILM_DEFAULT
     }
 
     /** Parses a .cube file (any size), resamples to N=33 and saves it. Returns the look's name. */
@@ -92,6 +98,9 @@ class LutStore(private val ctx: Context) {
         const val N = 33
         const val NATURAL = "Natural"
         const val RETRO_DEFAULT = "Classic M"
+        const val FILM_DEFAULT = "Chrome"
+        /** The Fujifilm-inspired looks, listed first in Film mode. */
+        val FILM_LOOKS = listOf("Chrome", "Negative", "Nostalgic", "Slide Standard", "Slide Vivid", "Slide Soft", "Cine", "Mono G", "Mono R")
 
         private fun luma(r: Float, g: Float, b: Float) = 0.2126f * r + 0.7152f * g + 0.0722f * b
         private fun sat(c: FloatArray, s: Float) { val y = luma(c[0], c[1], c[2]); for (i in 0..2) c[i] = y + (c[i] - y) * s }
