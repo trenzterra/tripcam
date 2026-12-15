@@ -17,10 +17,23 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild { cmake { cppFlags += listOf("-O3", "-std=c++17") } }
     }
+    // Fixed release key: set TRIPCAM_KEYSTORE (path to the .jks) and TRIPCAM_KEYSTORE_PASSWORD.
+    // Without them the release falls back to the debug key, which can't update an installed copy.
+    val keystorePath = System.getenv("TRIPCAM_KEYSTORE")
+    signingConfigs {
+        if (keystorePath != null && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("TRIPCAM_KEYSTORE_PASSWORD")
+                keyAlias = "tripcam"
+                keyPassword = System.getenv("TRIPCAM_KEYSTORE_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
