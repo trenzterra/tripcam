@@ -48,7 +48,40 @@ class TripsActivity : AppCompatActivity() {
         setContentView(ScrollView(this).apply { setBackgroundColor(Ui.BG); addView(root) })
     }
 
-    override fun onResume() { super.onResume(); reload() }
+    override fun onResume() { super.onResume(); reload(); migrateFolders() }
+
+    // 0.21 moved trips from Pictures/TripCam + Movies/TripCam into DCIM/TripCam (so OneDrive etc. back them up)
+    private var migrating = false
+    private val migrateRequest = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val uris = pendingMigrate; pendingMigrate = emptyList()
+        if (r.resultCode != RESULT_OK) {
+            migrating = false
+            getSharedPreferences("trips", MODE_PRIVATE).edit().putBoolean("migrate_declined", true).apply()
+            android.widget.Toast.makeText(this, "${uris.size} older files stay in Pictures/Movies › TripCam. They still show in their trips.", android.widget.Toast.LENGTH_LONG).show()
+            return@registerForActivityResult
+        }
+        io.execute { val left = store.migrate(uris); runOnUiThread { migrating = false; migratedToast(uris.size - left.size); reload() } }
+    }
+    private var pendingMigrate: List<android.net.Uri> = emptyList()
+
+    private fun migrateFolders() {
+        if (migrating || getSharedPreferences("trips", MODE_PRIVATE).getBoolean("migrate_declined", false)) return
+        migrating = true
+        io.execute {
+            val files = runCatching { store.legacyFiles() }.getOrDefault(emptyList())
+            val blocked = if (files.isEmpty()) emptyList() else store.migrate(files)
+            runOnUiThread {
+                if (blocked.isEmpty()) { migrating = false; if (files.isNotEmpty()) { migratedToast(files.size); reload() }; return@runOnUiThread }
+                pendingMigrate = blocked
+                val pi = android.provider.MediaStore.createWriteRequest(contentResolver, blocked)
+                migrateRequest.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+            }
+        }
+    }
+
+    private fun migratedToast(n: Int) {
+        if (n > 0) android.widget.Toast.makeText(this, "Moved $n photos and videos into DCIM › TripCam", android.widget.Toast.LENGTH_LONG).show()
+    }
 
     private fun reload() {
         val trips = store.trips(); val active = store.active
@@ -115,7 +148,7 @@ class TripsActivity : AppCompatActivity() {
     }
 
     private fun done(trip: String, failed: Int) {
-        android.widget.Toast.makeText(this, if (failed == 0) "Renamed. Files are now in Pictures/TripCam/$trip and start with \"${TripStore.tag(trip)}_\""
+        android.widget.Toast.makeText(this, if (failed == 0) "Renamed. Files are now in DCIM/TripCam/$trip and start with \"${TripStore.tag(trip)}_\""
             else "Renamed, but $failed files couldn't be moved", android.widget.Toast.LENGTH_LONG).show()
     }
 

@@ -38,8 +38,9 @@ data class EditState(val copy: Uri?, val look: String, val values: List<Int>, va
 }
 
 /**
- * Trips are folders: Pictures/TripCam/<Trip> for photos and Movies/TripCam/<Trip> for videos
- * (Gallery / Google Photos show each as an album). On top of that, a trip "collects" photos and
+ * Trips are folders: DCIM/TripCam/<Trip> holds a trip's photos and videos (Gallery / Google Photos
+ * show each as an album, and camera-backup apps such as OneDrive pick DCIM up). Before 0.21 they were
+ * Pictures/TripCam/<Trip> and Movies/TripCam/<Trip>; [legacyFiles] + [migrate] move those across. On top of that, a trip "collects" photos and
  * videos that Samsung Camera / Expert RAW saved in DCIM while the trip was active, without moving them.
  */
 class TripStore(private val ctx: Context) {
@@ -92,7 +93,7 @@ class TripStore(private val ctx: Context) {
     }
 
     /**
-     * Renames the trip: its folders (Pictures/TripCam/<trip>, Movies/TripCam/<trip>) and the files inside,
+     * Renames the trip: its folder (DCIM/TripCam/<trip>, plus any pre-0.21 folders) and the files inside,
      * whose names start with the trip name. Returns the files Android wouldn't let us touch yet
      * (not created by Trip Cam); call [renameFiles] on those after the user grants access.
      */
@@ -105,7 +106,7 @@ class TripStore(private val ctx: Context) {
         sp.getStringSet("ex_$old", null)?.let { sp.edit().putStringSet("ex_$name", it).remove("ex_$old").apply() }
         sp.getStringSet("ln_$old", null)?.let { sp.edit().putStringSet("ln_$name", it).remove("ln_$old").apply() }
         val files = ArrayList<Uri>()
-        for ((coll, dir) in listOf(imgColl to photoDir(old), vidColl to videoDir(old))) {
+        for ((coll, dir) in listOf(imgColl to photoDir(old), vidColl to videoDir(old), imgColl to LEGACY_PHOTO + "$old/", vidColl to LEGACY_VIDEO + "$old/")) {
             cr.query(coll, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(dir), null)?.use { c ->
                 while (c.moveToNext()) files += Uri.withAppendedPath(coll, c.getLong(0).toString())
             }
@@ -152,8 +153,37 @@ class TripStore(private val ctx: Context) {
         if (wasActive) { sp.edit().remove("active").apply(); trips().firstOrNull()?.let { active = it.name } }
     }
 
-    fun photoDir(trip: String) = "Pictures/TripCam/$trip/"
-    fun videoDir(trip: String) = "Movies/TripCam/$trip/"
+    fun photoDir(trip: String) = "$ROOT$trip/"
+    fun videoDir(trip: String) = "$ROOT$trip/"
+
+    /** Files still in the pre-0.21 folders (Pictures/TripCam, Movies/TripCam). */
+    fun legacyFiles(): List<Uri> {
+        val out = ArrayList<Uri>()
+        for ((coll, root) in listOf(imgColl to LEGACY_PHOTO, vidColl to LEGACY_VIDEO)) runCatching {
+            cr.query(coll, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("$root%"), null)?.use { c ->
+                while (c.moveToNext()) out += Uri.withAppendedPath(coll, c.getLong(0).toString())
+            }
+        }
+        return out
+    }
+
+    /** Moves pre-0.21 files into DCIM/TripCam/<trip>/ (same file, same id, so links and edits keep working).
+     *  Returns the files Android wants permission for (made by an earlier install). */
+    fun migrate(files: List<Uri>): List<Uri> {
+        val blocked = ArrayList<Uri>()
+        for (u in files) {
+            val path = runCatching { cr.query(u, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: continue
+            val rest = when {
+                path.startsWith(LEGACY_PHOTO, true) -> path.substring(LEGACY_PHOTO.length)
+                path.startsWith(LEGACY_VIDEO, true) -> path.substring(LEGACY_VIDEO.length)
+                else -> continue
+            }
+            try { cr.update(u, ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH, ROOT + rest) }, null, null) }
+            catch (e: SecurityException) { blocked += u }
+            catch (e: Exception) { android.util.Log.w("TripCam", "migrate $u", e) }
+        }
+        return blocked
+    }
 
     fun newPhoto(trip: String, mime: String, taken: Long = System.currentTimeMillis(), name: String? = null): Uri? {
         val ext = if (mime == "image/heic") "heic" else "jpg"
@@ -190,7 +220,8 @@ class TripStore(private val ctx: Context) {
     /** Everything in the trip: its own folders, plus (if collecting) Samsung Camera / Expert RAW shots taken while it was active. */
     fun media(trip: String): List<MediaItem> {
         val out = ArrayList<MediaItem>()
-        for ((coll, dir, isVideo) in listOf(Triple(imgColl, photoDir(trip), false), Triple(vidColl, videoDir(trip), true))) {
+        for ((coll, dir, isVideo) in listOf(Triple(imgColl, photoDir(trip), false), Triple(vidColl, videoDir(trip), true),
+                Triple(imgColl, LEGACY_PHOTO + "$trip/", false), Triple(vidColl, LEGACY_VIDEO + "$trip/", true))) {
             cr.query(coll, cols, "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(dir), null)?.use { c ->
                 while (c.moveToNext()) {
                     val taken = c.getLong(1).takeIf { it > 0 } ?: (c.getLong(2) * 1000)
@@ -254,7 +285,7 @@ class TripStore(private val ctx: Context) {
         val out = ArrayList<MediaItem>()
         for (p in t.periods) {
             val end = if (p[1] == 0L) now + 86_400_000L else p[1]
-            val sel = "$dirSel AND ${MediaStore.MediaColumns.IS_PENDING}=0 AND " +
+            val sel = "$dirSel AND $NOT_OURS AND ${MediaStore.MediaColumns.IS_PENDING}=0 AND " +
                 "((${MediaStore.MediaColumns.DATE_TAKEN}>=? AND ${MediaStore.MediaColumns.DATE_TAKEN}<?) OR " +
                 "(${MediaStore.MediaColumns.DATE_TAKEN} IS NULL AND ${MediaStore.MediaColumns.DATE_ADDED}>=? AND ${MediaStore.MediaColumns.DATE_ADDED}<?))"
             val args = dirArgs + arrayOf(p[0].toString(), end.toString(), (p[0] / 1000).toString(), (end / 1000).toString())
@@ -447,7 +478,7 @@ class TripStore(private val ctx: Context) {
                 while (c.moveToNext()) { val p = c.getString(0) ?: continue; counts[p] = (counts[p] ?: 0) + 1 }
             }
         }
-        return counts.filterKeys { !it.startsWith("Pictures/TripCam/", true) && !it.startsWith("Movies/TripCam/", true) }
+        return counts.filterKeys { !it.startsWith(ROOT, true) && !it.startsWith(LEGACY_PHOTO, true) && !it.startsWith(LEGACY_VIDEO, true) }
             .map { Folder(it.key, it.value) }.sortedByDescending { it.count }
     }
 
@@ -455,7 +486,7 @@ class TripStore(private val ctx: Context) {
     fun externalSince(sinceMs: Long): List<Uri> {
         val out = ArrayList<Uri>()
         val (dirSel, dirArgs) = folderSelection(prefs.collectDirs + Prefs.DEFAULT_COLLECT_DIRS)
-        val sel = "${MediaStore.MediaColumns.DATE_ADDED}>=? AND $dirSel AND ${MediaStore.MediaColumns.IS_PENDING}=0"
+        val sel = "${MediaStore.MediaColumns.DATE_ADDED}>=? AND $dirSel AND $NOT_OURS AND ${MediaStore.MediaColumns.IS_PENDING}=0"
         for (coll in listOf(imgColl, vidColl)) {
             cr.query(coll, arrayOf(MediaStore.MediaColumns._ID), sel, arrayOf((sinceMs / 1000 - 2).toString()) + dirArgs, null)?.use { c ->
                 while (c.moveToNext()) out += Uri.withAppendedPath(coll, c.getLong(0).toString())
@@ -484,6 +515,11 @@ class TripStore(private val ctx: Context) {
     }.getOrDefault(0L)
 
     companion object {
+        /** Trip Cam's own folder; one subfolder per trip. */
+        const val ROOT = "DCIM/TripCam/"
+        const val LEGACY_PHOTO = "Pictures/TripCam/"
+        const val LEGACY_VIDEO = "Movies/TripCam/"
+        private val NOT_OURS = "${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '$ROOT%'"
         val imgColl: Uri = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val vidColl: Uri = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         fun safe(s: String) = s.trim().replace(Regex("[\\\\/:*?\"<>|]"), "-").ifBlank { "Trip" }.take(60)
